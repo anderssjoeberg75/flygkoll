@@ -247,11 +247,17 @@ declare global {
   var __flygkollDb: Database.Database | undefined;
 }
 
-function open(): Database.Database {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  const database = new Database(DB_PATH);
+export function initDatabase(database: Database.Database) {
   database.exec(SCHEMA);
   runMigrations(database);
+}
+
+function open(): Database.Database {
+  if (DB_PATH !== ":memory:") {
+    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  }
+  const database = new Database(DB_PATH);
+  initDatabase(database);
   return database;
 }
 

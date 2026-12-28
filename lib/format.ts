@@ -64,3 +64,18 @@ export function toLocalInput(d: Date) {
   const parts = new Intl.DateTimeFormat("sv-SE", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(d);
   return parts.replace(" ", "T");
 }
+
+const stockholmHourFmt = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hourCycle: "h23", hour: "2-digit" });
+
+/** Grupperar ISO-tidsstämplar per timme (0–23) i svensk tid (Europe/Stockholm) (#53). */
+export function groupHoursStockholm(isoTimes: string[]): { h: number; n: number }[] {
+  const counts = new Map<number, number>();
+  for (const iso of isoTimes) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) continue;
+    const h = Number(stockholmHourFmt.format(d)) % 24;
+    if (!Number.isInteger(h) || h < 0 || h > 23) continue;
+    counts.set(h, (counts.get(h) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([h, n]) => ({ h, n })).sort((a, b) => a.h - b.h);
+}

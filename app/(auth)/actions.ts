@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { db, newId, seedOrg } from "@/lib/db";
 import { clientIp, createSession, destroySession, hashPassword, verifyPassword } from "@/lib/auth";
-import { blockedFor, hit, reset, type Limit } from "@/lib/ratelimit";
+import { blockedFor, hit, release, reset, takeSlot, type Limit } from "@/lib/ratelimit";
 import { isEmail, isUniqueViolation, passwordProblem, text } from "@/lib/validate";
 
 export type AuthState = { error?: string };
@@ -35,7 +35,8 @@ export async function login(_: AuthState, fd: FormData): Promise<AuthState> {
   const ip = await clientIp();
   const limits = loginLimits(email || "-", ip);
 
-  const wait = blockedFor(limits);
+  // reservera försöket atomärt FÖRE await verifyPassword så samtidiga anrop inte kringgår spärren (#46)
+  const wait = takeSlot(limits);
   if (wait > 0) return { error: `För många misslyckade inloggningsförsök. ${waitText(wait)}` };
 
   const u = db.prepare("SELECT id, password_hash, disabled_at FROM users WHERE email = ?").get(email) as
@@ -45,17 +46,16 @@ export async function login(_: AuthState, fd: FormData): Promise<AuthState> {
   // lösenordet kontrolleras alltid – även för okända konton – så att svarstiden inte avslöjar vilka som finns
   const valid = await verifyPassword(password, u?.password_hash ?? DUMMY_HASH);
   if (!u || !valid) {
-    hit(limits);
     return { error: "Fel e-post eller lösenord." };
   }
   // först efter rätt lösenord avslöjas att kontot är inaktiverat
   if (u.disabled_at) {
-    hit(limits);
     return { error: "Detta konto har inaktiverats. Kontakta administratören för din organisation." };
   }
 
-  // rätt lösenord: nollställ räknarna för just den här e-postadressen (inte IP-spärren)
+  // rätt lösenord: nollställ e-posträknarna och återlämna det förhandsreserverade IP-försöket (#46)
   reset(limits.filter((l) => !l.key.startsWith("login-ip:")).map((l) => l.key));
+  release(limits.filter((l) => l.key.startsWith("login-ip:")).map((l) => l.key));
   await createSession(u.id);
   redirect("/");
 }

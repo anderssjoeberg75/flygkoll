@@ -3,15 +3,20 @@ import { requireUser, displayName } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { listDrones } from "@/lib/fleet";
 import { fmtDateTime, fmtMinutes } from "@/lib/format";
+import { FLIGHT_TYPES, firstParam, oneOf } from "@/lib/validate";
 import { ImportPanel } from "@/components/ImportPanel";
 
 const TYPE_LABEL: Record<string, string> = { standard: "Standard", instruction: "Utbildning", simulator: "Simulator" };
 
-type Row = { id: string; started_at: string; duration_min: number; location: string; type: string; drone_name: string | null; first_name: string; last_name: string; email: string; source: string };
+type Row = { id: string; started_at: string; duration_min: number; location: string; type: string; drone_name: string | null; first_name: string | null; last_name: string | null; email: string | null; source: string };
 
-export default async function Logbook({ searchParams }: { searchParams: Promise<{ type?: string; scope?: string; drone?: string }> }) {
+export default async function Logbook({ searchParams }: { searchParams: Promise<{ type?: string | string[]; scope?: string | string[]; drone?: string | string[] }> }) {
   const user = await requireUser();
-  const { type = "", scope = "mine", drone = "" } = await searchParams;
+  const sp = await searchParams;
+  const rawType = firstParam(sp.type);
+  const type = rawType ? oneOf(rawType, [...FLIGHT_TYPES, ""] as const, "") : "";
+  const scope = firstParam(sp.scope) || "mine";
+  const drone = firstParam(sp.drone);
   const where = ["f.org_id = ?"];
   const args: unknown[] = [user.org_id];
   if (scope !== "org" || user.role !== "admin") { where.push("f.pilot_id = ?"); args.push(user.id); }
@@ -20,7 +25,7 @@ export default async function Logbook({ searchParams }: { searchParams: Promise<
   const rows = db
     .prepare(
       `SELECT f.id, f.started_at, f.duration_min, f.location, f.type, f.source, d.name AS drone_name, u.first_name, u.last_name, u.email
-       FROM flights f LEFT JOIN drones d ON d.id = f.drone_id JOIN users u ON u.id = f.pilot_id
+       FROM flights f LEFT JOIN drones d ON d.id = f.drone_id LEFT JOIN users u ON u.id = f.pilot_id
        WHERE ${where.join(" AND ")} ORDER BY f.started_at DESC LIMIT 500`
     )
     .all(...args) as Row[];

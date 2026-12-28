@@ -13,10 +13,10 @@ import type { TrackPoint } from "../actions";
 const TYPE_LABEL: Record<string, string> = { standard: "Standard", instruction: "Utbildning", simulator: "Simulator" };
 
 type Flight = {
-  id: string; pilot_id: string; started_at: string; duration_min: number; location: string; type: string; notes: string; source: string;
+  id: string; pilot_id: string | null; started_at: string; duration_min: number; location: string; type: string; notes: string; source: string;
   lat: number | null; lon: number | null; max_alt_m: number | null; distance_m: number | null; battery_start: number | null; battery_end: number | null;
   track: string | null; briefing_id: string | null; drone_id: string | null; drone_name: string | null;
-  first_name: string; last_name: string; email: string;
+  first_name: string | null; last_name: string | null; email: string | null;
 };
 
 export default async function FlightPage({ params }: { params: Promise<{ id: string }> }) {
@@ -25,7 +25,7 @@ export default async function FlightPage({ params }: { params: Promise<{ id: str
   const f = db
     .prepare(
       `SELECT f.*, d.name AS drone_name, u.first_name, u.last_name, u.email FROM flights f
-       LEFT JOIN drones d ON d.id = f.drone_id JOIN users u ON u.id = f.pilot_id WHERE f.id = ? AND f.org_id = ?`
+       LEFT JOIN drones d ON d.id = f.drone_id LEFT JOIN users u ON u.id = f.pilot_id WHERE f.id = ? AND f.org_id = ?`
     )
     .get(id, user.org_id) as Flight | undefined;
   if (!f) notFound();

@@ -210,7 +210,7 @@ export function getAreaDetails(hit: AreaHit): AreaDetails {
     permitLabel = isNp ? "Sök dispens hos Nationalparksförvaltningen / Länsstyrelsen ↗" : "Ansök om dispens hos Länsstyrelsen ↗";
 
     if (nvrid) {
-      infoUrl = `https://skyddadnatur.naturvardsverket.se/sknat/?nvrid=${nvrid}`;
+      infoUrl = `https://skyddadnatur.naturvardsverket.se/sknat/?nvrid=${encodeURIComponent(nvrid)}`;
       infoLabel = "Föreskrifter & karta hos Naturvårdsverket (Skyddad Natur) ↗";
     } else {
       infoUrl = isNp ? "https://www.sverigesnationalparker.se/" : "https://skyddadnatur.naturvardsverket.se/";
@@ -241,7 +241,7 @@ export function getAreaDetails(hit: AreaHit): AreaDetails {
     if (nvrid) {
       links.push({
         title: "Skyddad Natur (Naturvårdsverket)",
-        url: `https://skyddadnatur.naturvardsverket.se/sknat/?nvrid=${nvrid}`,
+        url: `https://skyddadnatur.naturvardsverket.se/sknat/?nvrid=${encodeURIComponent(nvrid)}`,
         description: "Officiella föreskrifter, syfte, bevarandeplan och kartgränser för detta reservat.",
       });
     }

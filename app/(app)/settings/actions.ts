@@ -1,10 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { requireUser, requireAdmin, requireWriter, hashPassword, verifyPassword, currentSessionToken } from "@/lib/auth";
+import { requireUser, requireAdmin, requireWriter, hashPassword, verifyPassword, createSession } from "@/lib/auth";
 import { db, newId } from "@/lib/db";
 import { getAccessibleBriefing } from "@/lib/access";
+import { disableMember, setMemberRole } from "@/lib/members";
+import { reset, takeSlot, type Limit } from "@/lib/ratelimit";
 import { THEMES, isEmail, isUniqueViolation, oneOf, optNumber, passwordProblem, text } from "@/lib/validate";
+
+const MIN = 60e3;
+const waitText = (ms: number) => `Försök igen om ${Math.max(1, Math.ceil(ms / MIN))} minuter.`;
 
 async function fileToDataUrl(f: File | null, maxBytes: number) {
   if (!f || f.size === 0) return null;
@@ -51,10 +56,17 @@ export async function saveProfile(_: FormState, fd: FormData): Promise<FormState
 
 export async function changePassword(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireUser(true);
+  const limits: Limit[] = [{ key: `chpw:${user.id}`, max: 10, windowMs: 15 * MIN }];
+  // reservera försöket atomärt före await verifyPassword (#40, #46)
+  const wait = takeSlot(limits);
+  if (wait > 0) return { error: `För många misslyckade lösenordsförsök. ${waitText(wait)}` };
+
   const row = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(user.id) as { password_hash: string } | undefined;
   if (!row) return { error: "Användare hittades inte." };
   const valid = await verifyPassword(String(fd.get("current") || ""), row.password_hash);
   if (!valid) return { error: "Nuvarande lösenord stämmer inte." };
+  reset([`chpw:${user.id}`]);
+
   const pw = String(fd.get("new") || "");
   const pwErr = passwordProblem(pw, user.email);
   if (pwErr) return { error: pwErr };
@@ -62,11 +74,9 @@ export async function changePassword(_: FormState, fd: FormData): Promise<FormSt
   const pwHash = await hashPassword(pw);
   db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?").run(pwHash, user.id);
 
-  // Behåll endast den aktuella sessionen (#5)
-  const currentToken = await currentSessionToken();
-  if (currentToken) {
-    db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(user.id, currentToken);
-  }
+  // Rotera sessionstoken och avsluta alla andra sessioner (#5, #43)
+  const newToken = await createSession(user.id);
+  db.prepare("DELETE FROM sessions WHERE user_id = ? AND token != ?").run(user.id, newToken);
 
   revalidatePath("/", "layout");
   return { ok: "Lösenordet är ändrat." };
@@ -93,6 +103,10 @@ export async function saveOrg(_: FormState, fd: FormData): Promise<FormState> {
 
 export async function addMember(_: FormState, fd: FormData): Promise<FormState> {
   const user = await requireAdmin();
+  // begränsa upprepade försök att skapa medlemmar / e-postuppslag (#43)
+  const wait = takeSlot([{ key: `add-member:${user.org_id}`, max: 20, windowMs: 60 * MIN }]);
+  if (wait > 0) return { error: `För många försök att lägga till medlemmar. ${waitText(wait)}` };
+
   const email = String(fd.get("email") || "").trim().toLowerCase();
   const pw = String(fd.get("password") || "");
   const roleRaw = String(fd.get("role") || "pilot");
@@ -124,19 +138,15 @@ export async function addMember(_: FormState, fd: FormData): Promise<FormState> 
 
 export async function setRole(userId: string, fd: FormData) {
   const admin = await requireAdmin();
-  if (userId === admin.id) return;
   const roleRaw = String(fd.get("role") || "");
-  if (!["admin", "pilot", "viewer"].includes(roleRaw)) return;
-  db.prepare("UPDATE users SET role = ? WHERE id = ? AND org_id = ?").run(roleRaw, userId, admin.org_id);
+  setMemberRole(admin, userId, roleRaw);
   revalidatePath("/org");
 }
 
 export async function removeMember(userId: string) {
   const admin = await requireAdmin();
-  if (userId === admin.id) return;
-  // Inaktivera medlemmen så loggbok och historik bevaras intakt (#3)
-  db.prepare("UPDATE users SET disabled_at = datetime('now') WHERE id = ? AND org_id = ?").run(userId, admin.org_id);
-  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+  // Inaktivera medlemmen så loggbok och historik bevaras intakt, och kontrollera org + sista admin (#3, #45, #49, #58)
+  disableMember(admin, userId);
   revalidatePath("/org");
 }
 

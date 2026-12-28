@@ -1,6 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import util from "node:util";
+import type Database from "better-sqlite3";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { db } from "./db";
@@ -79,18 +80,35 @@ export function cleanupExpiredSessions() {
   }
 }
 
-export async function createSession(userId: string) {
-  cleanupExpiredSessions();
+/** Skapar ett nytt sessionstoken och avslutar eventuellt tidigare token i samma transaktion (#43). */
+export function rotateSessionInDb(
+  userId: string,
+  prevToken: string | null | undefined,
+  expiresIso: string,
+  database: Database.Database = db
+): string {
   const token = crypto.randomBytes(32).toString("base64url");
+  database.transaction(() => {
+    if (prevToken) database.prepare("DELETE FROM sessions WHERE token = ?").run(prevToken);
+    database.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(token, userId, expiresIso);
+  })();
+  return token;
+}
+
+export async function createSession(userId: string): Promise<string> {
+  cleanupExpiredSessions();
+  const jar = await cookies();
+  const prevToken = jar.get(COOKIE)?.value;
   const expires = new Date(Date.now() + SESSION_DAYS * 864e5);
-  db.prepare("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)").run(token, userId, expires.toISOString());
-  (await cookies()).set(COOKIE, token, {
+  const token = rotateSessionInDb(userId, prevToken, expires.toISOString());
+  jar.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production" && process.env.FLYGKOLL_INSECURE_COOKIE !== "1",
     path: "/",
     expires,
   });
+  return token;
 }
 
 export async function destroySession() {
@@ -111,7 +129,7 @@ export async function getUser(): Promise<User | null> {
               u.default_drone_id, u.theme, u.license_number, u.license_expiry, u.license_classes,
               u.must_change_password, u.disabled_at,
               o.name AS org_name, o.wind_yellow, o.wind_red,
-              (CASE WHEN o.logo_url LIKE 'data:%' THEN ('/api/org/logo/' || o.id) ELSE o.logo_url END) AS logo_url
+              (CASE WHEN o.logo_url LIKE 'data:%' THEN ('/api/org/logo/' || o.id) ELSE NULL END) AS logo_url
        FROM sessions s JOIN users u ON u.id = s.user_id JOIN orgs o ON o.id = u.org_id
        WHERE s.token = ? AND s.expires_at > ? AND (u.disabled_at IS NULL OR u.disabled_at = '')`
     )
@@ -153,5 +171,7 @@ export async function requireAdmin(): Promise<User> {
   return u;
 }
 
-export const displayName = (u: { first_name: string; last_name: string; email: string }) =>
-  `${u.first_name} ${u.last_name}`.trim() || u.email;
+export const displayName = (
+  u: { first_name?: string | null; last_name?: string | null; email?: string | null },
+  fallback = "Okänd pilot"
+) => `${u.first_name ?? ""} ${u.last_name ?? ""}`.trim() || u.email || fallback;

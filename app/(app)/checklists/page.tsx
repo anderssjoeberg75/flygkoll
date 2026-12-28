@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
-import { safeJson } from "@/lib/validate";
+import { buildChecklistQuery, firstParam, safeJson } from "@/lib/validate";
 import { db } from "@/lib/db";
 
 const KIND: Record<string, string> = { preflight: "Före flygning", postflight: "Efter flygning", daily: "Daglig kontroll", custom: "Övrigt" };
@@ -8,11 +8,13 @@ const KIND: Record<string, string> = { preflight: "Före flygning", postflight: 
 export default async function Checklists({
   searchParams,
 }: {
-  searchParams?: Promise<{ briefing?: string; drone?: string }>;
+  searchParams?: Promise<{ briefing?: string | string[]; drone?: string | string[] }>;
 }) {
   const user = await requireUser();
   const sp = searchParams ? await searchParams : undefined;
-  const query = sp?.briefing ? `?briefing=${sp.briefing}${sp.drone ? `&drone=${sp.drone}` : ""}` : "";
+  const briefing = firstParam(sp?.briefing);
+  const drone = firstParam(sp?.drone);
+  const query = buildChecklistQuery(briefing, drone);
   const lists = db
     .prepare("SELECT c.id, c.name, c.kind, c.items, d.name AS drone_name FROM checklists c LEFT JOIN drones d ON d.id = c.drone_id WHERE c.org_id = ? ORDER BY c.kind, c.name")
     .all(user.org_id) as { id: string; name: string; kind: string; items: string; drone_name: string | null }[];
@@ -23,7 +25,7 @@ export default async function Checklists({
         <div>
           <h1>Checklistor</h1>
           <p className="muted" style={{ margin: 0 }}>
-            {sp?.briefing ? "Kopplad till briefing – välj checklista att genomföra." : "Bocka av punkterna direkt i mobilen. Organisationen kan anpassa listorna och göra drönarspecifika varianter."}
+            {briefing ? "Kopplad till briefing – välj checklista att genomföra." : "Bocka av punkterna direkt i mobilen. Organisationen kan anpassa listorna och göra drönarspecifika varianter."}
           </p>
         </div>
         {user.role === "admin" && <Link className="btn" href="/checklists/new">＋ Ny checklista</Link>}

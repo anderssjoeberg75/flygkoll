@@ -2,12 +2,13 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { listDrones, droneHours, scheduleStatus, type Schedule } from "@/lib/fleet";
+import { firstParam } from "@/lib/validate";
 import { DroneFields } from "@/components/DroneFields";
 import { addDrone, addWorkType, removeWorkType } from "./actions";
 
-export default async function Fleet({ searchParams }: { searchParams: Promise<{ archived?: string }> }) {
+export default async function Fleet({ searchParams }: { searchParams: Promise<{ archived?: string | string[] }> }) {
   const user = await requireUser();
-  const { archived } = await searchParams;
+  const archived = firstParam((await searchParams).archived);
   const drones = listDrones(user.org_id, archived === "1");
   const workTypes = db.prepare("SELECT id, name FROM work_types WHERE org_id = ? ORDER BY name").all(user.org_id) as { id: string; name: string }[];
   return (

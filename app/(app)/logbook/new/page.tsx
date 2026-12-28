@@ -3,11 +3,12 @@ import { getAccessibleBriefing } from "@/lib/access";
 import { listDrones } from "@/lib/fleet";
 import { orgMembers } from "@/lib/members";
 import { toLocalInput } from "@/lib/format";
+import { firstParam } from "@/lib/validate";
 import { FlightForm } from "@/components/FlightForm";
 
-export default async function NewFlight({ searchParams }: { searchParams: Promise<{ briefing?: string }> }) {
+export default async function NewFlight({ searchParams }: { searchParams: Promise<{ briefing?: string | string[] }> }) {
   const user = await requireUser();
-  const { briefing } = await searchParams;
+  const briefing = firstParam((await searchParams).briefing) || undefined;
   const b = getAccessibleBriefing<{ id: string; name: string; lat: number; lon: number; flight_time: string; drone_id: string | null }>(
     user, briefing, "id, name, lat, lon, flight_time, drone_id"
   );

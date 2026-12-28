@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { safeJson } from "@/lib/validate";
+import { buildChecklistQuery, firstParam, safeJson } from "@/lib/validate";
 import { db } from "@/lib/db";
 import { assessSources, type BriefingResult } from "@/lib/briefing";
 import { fmtDateTime, fmtTime, STATUS_LABEL, SEVERITY_LABEL, compass } from "@/lib/format";
@@ -13,9 +13,9 @@ import { StatusRing } from "@/components/StatusRing";
 import { rerunBriefing, toggleShare, renameBriefing } from "../actions";
 import { zoneFromBriefing } from "../../settings/actions";
 
-export default async function BriefingPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{ limit?: string }> }) {
+export default async function BriefingPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{ limit?: string | string[] }> }) {
   const { id } = await params;
-  const limited = (await searchParams)?.limit === "1";
+  const limited = firstParam((await searchParams)?.limit) === "1";
   const user = await requireUser();
   const row = db
     .prepare("SELECT * FROM briefings WHERE id = ? AND org_id = ? AND (user_id = ? OR shared = 1)")
@@ -52,7 +52,7 @@ export default async function BriefingPage({ params, searchParams }: { params: P
           </div>
         </div>
         <div className="row no-print" style={{ flexWrap: "wrap" }}>
-          <Link href={`/checklists?briefing=${row.id}&drone=${row.drone_id || ""}`} className="btn secondary small">Kör checklista</Link>
+          <Link href={`/checklists${buildChecklistQuery(row.id, row.drone_id || "")}`} className="btn secondary small">Kör checklista</Link>
           <Link href={`/logbook/new?briefing=${row.id}`} className="btn small">Logga flygning</Link>
           <a className="btn secondary small" href={`/api/briefings/${row.id}/kml`}>Exportera KML</a>
           <PrintButton />
@@ -86,8 +86,8 @@ export default async function BriefingPage({ params, searchParams }: { params: P
 
       <div className="grid g4 fk-rise" style={{ ["--i" as string]: 1 }}>
         <div className={`card stat ${r.status === "OK" ? "ok" : r.status === "CAUTION" ? "warn" : "danger"}`}>
-          <span className="label">Luftrumsstatus</span><span className="value">{st.text}</span>
-          <span className="small muted">{permission.length ? `${permission.length} område(n) berör flygningen` : "Inga överlappande zoner"}</span>
+          <span className="label">Status</span><span className="value">{st.text}</span>
+          <span className="small muted">{permission.length ? `${permission.length} område(n) berör flygningen` : r.status === "CAUTION" ? "Väder- eller säkerhetsvarning" : "Inga överlappande zoner"}</span>
         </div>
         <div className={`card stat ${windCls}`}>
           <span className="label">Vind (10 m)</span>
@@ -224,7 +224,7 @@ export default async function BriefingPage({ params, searchParams }: { params: P
         </div>
         <div className="card no-print stack">
           <h2>Hantera</h2>
-          {isOwner && (
+          {(isOwner || user.role === "admin") && (
             <form action={renameBriefing.bind(null, row.id)} className="row">
               <input name="name" defaultValue={row.name} style={{ flex: 1 }} />
               <button className="btn secondary small">Byt namn</button>
