@@ -3,7 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { safeJson } from "@/lib/validate";
 import { db } from "@/lib/db";
 import { disabledMembers, orgMembers } from "@/lib/members";
-import { fmtMinutes } from "@/lib/format";
+import { fmtMinutes, groupHoursStockholm } from "@/lib/format";
 import { StateForm } from "@/components/StateForm";
 import { saveOrg, addMember, setRole, removeMember, reactivateMember, addZone, removeZone } from "../settings/actions";
 
@@ -30,9 +30,10 @@ export default async function Org() {
   const pilotTime = db
     .prepare("SELECT u.first_name || ' ' || u.last_name AS name, u.email, COALESCE(SUM(f.duration_min),0) m, COUNT(f.id) n FROM users u LEFT JOIN flights f ON f.pilot_id = u.id AND f.type != 'simulator' WHERE u.org_id = ? GROUP BY u.id ORDER BY m DESC")
     .all(user.org_id) as { name: string; email: string; m: number; n: number }[];
-  const hours = db
-    .prepare("SELECT CAST(strftime('%H', flight_time) AS INTEGER) h, COUNT(*) n FROM briefings WHERE org_id = ? GROUP BY h")
-    .all(user.org_id) as { h: number; n: number }[];
+  const briefingTimes = db
+    .prepare("SELECT flight_time FROM briefings WHERE org_id = ?")
+    .all(user.org_id) as { flight_time: string }[];
+  const hours = groupHoursStockholm(briefingTimes.map((x) => x.flight_time));
   const maxM = Math.max(1, ...monthly.map((x) => x.n));
   const maxH = Math.max(1, ...hours.map((x) => x.n));
 
@@ -183,7 +184,7 @@ export default async function Org() {
               ))}
             </div>
           )}
-          <h3 style={{ marginTop: 16 }}>Flygtid på dygnet (UTC)</h3>
+          <h3 style={{ marginTop: 16 }}>Flygtid på dygnet (svensk tid)</h3>
           <svg viewBox="0 0 240 60" width="100%" role="img" aria-label="Briefingar per timme">
             {Array.from({ length: 24 }, (_, h) => {
               const n = hours.find((x) => x.h === h)?.n ?? 0;

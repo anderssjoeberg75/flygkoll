@@ -27,7 +27,7 @@ export function droneRules(d: DroneLike | null) {
     return {
       subcategory: "A1",
       license: "Registrering krävs om drönaren har kamera (operatörs-ID)",
-      rules: [...base, "Undvik att flyga över oinblandade personer", "Ingen flygning över folksamlingar"],
+      rules: [...base, "Undvik att flyga över oinblandade personer"],
     };
   }
   if (c === "C1") {

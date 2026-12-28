@@ -5,14 +5,15 @@ import { db } from "@/lib/db";
 import { getDrone, droneHours, scheduleStatus, type Schedule } from "@/lib/fleet";
 import { droneRules } from "@/lib/rules";
 import { fmtDate, fmtDateTime, fmtMinutes, toLocalInput } from "@/lib/format";
+import { parsePageParam } from "@/lib/validate";
 import { DroneFields } from "@/components/DroneFields";
 import { updateDrone, archiveDrone, addSchedule, removeSchedule, logMaintenance } from "../actions";
 
 const PAGE = 25;
 
-export default async function DronePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ page?: string }> }) {
+export default async function DronePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ page?: string | string[] }> }) {
   const { id } = await params;
-  const page = Math.max(1, Number((await searchParams).page) || 1);
+  const page = parsePageParam((await searchParams).page);
   const user = await requireUser();
   const d = getDrone(user.org_id, id);
   if (!d) notFound();
@@ -25,10 +26,10 @@ export default async function DronePage({ params, searchParams }: { params: Prom
   const total = (db.prepare("SELECT COUNT(*) n FROM flights WHERE drone_id = ?").get(d.id) as { n: number }).n;
   const flights = db
     .prepare(
-      `SELECT f.id, f.started_at, f.duration_min, f.location, u.first_name, u.last_name, u.email FROM flights f JOIN users u ON u.id = f.pilot_id
+      `SELECT f.id, f.started_at, f.duration_min, f.location, u.first_name, u.last_name, u.email FROM flights f LEFT JOIN users u ON u.id = f.pilot_id
        WHERE f.drone_id = ? ORDER BY f.started_at DESC LIMIT ? OFFSET ?`
     )
-    .all(d.id, PAGE, (page - 1) * PAGE) as { id: string; started_at: string; duration_min: number; location: string; first_name: string; last_name: string; email: string }[];
+    .all(d.id, PAGE, (page - 1) * PAGE) as { id: string; started_at: string; duration_min: number; location: string; first_name: string | null; last_name: string | null; email: string | null }[];
   const rules = droneRules(d);
 
   return (

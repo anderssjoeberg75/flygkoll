@@ -1,4 +1,5 @@
 import "server-only";
+import type Database from "better-sqlite3";
 import { db } from "./db";
 
 export type Drone = {
@@ -10,9 +11,43 @@ export type Schedule = {
   last_done_at: string | null; last_done_hours: number; active: number;
 };
 
-export function droneHours(droneId: string): number {
-  const r = db.prepare("SELECT COALESCE(SUM(duration_min),0) AS m FROM flights WHERE drone_id = ? AND type != 'simulator'").get(droneId) as { m: number };
+export function droneHours(droneId: string, upToIso?: string, database: Database.Database = db): number {
+  const r = upToIso
+    ? (database
+        .prepare("SELECT COALESCE(SUM(duration_min),0) AS m FROM flights WHERE drone_id = ? AND type != 'simulator' AND started_at <= ?")
+        .get(droneId, upToIso) as { m: number })
+    : (database
+        .prepare("SELECT COALESCE(SUM(duration_min),0) AS m FROM flights WHERE drone_id = ? AND type != 'simulator'")
+        .get(droneId) as { m: number });
   return r.m / 60;
+}
+
+/**
+ * Uppdaterar ett serviceintervall efter loggat underhåll. Räknar flygtimmar fram till doneIso (inte
+ * dagens total) och skriver aldrig över en nyare redan registrerad service med en äldre post (#53).
+ */
+export function updateScheduleAfterMaintenance(
+  droneId: string,
+  scheduleId: string,
+  doneIso: string,
+  database: Database.Database = db
+): boolean {
+  const current = database
+    .prepare("SELECT last_done_at FROM maint_schedules WHERE id = ? AND drone_id = ?")
+    .get(scheduleId, droneId) as { last_done_at: string | null } | undefined;
+  if (!current) return false;
+  if (current.last_done_at) {
+    const prevMs = new Date(current.last_done_at).getTime();
+    const doneMs = new Date(doneIso).getTime();
+    if (Number.isFinite(prevMs) && Number.isFinite(doneMs) && doneMs < prevMs) {
+      return false;
+    }
+  }
+  const hoursAtDone = droneHours(droneId, doneIso, database);
+  database
+    .prepare("UPDATE maint_schedules SET last_done_at = ?, last_done_hours = ? WHERE id = ? AND drone_id = ?")
+    .run(doneIso, hoursAtDone, scheduleId, droneId);
+  return true;
 }
 
 export function listDrones(orgId: string, includeArchived = false): Drone[] {

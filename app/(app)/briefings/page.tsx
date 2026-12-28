@@ -1,21 +1,23 @@
 import Link from "next/link";
 import { requireUser, displayName } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { escapeLike } from "@/lib/validate";
+import { escapeLike, firstParam } from "@/lib/validate";
 import { fmtDateTime, STATUS_LABEL } from "@/lib/format";
 import { deleteBriefing } from "./actions";
 
-type Row = { id: string; name: string; flight_time: string; status: string; radius_m: number; user_id: string; shared: number; first_name: string; last_name: string; email: string; created_at: string };
+type Row = { id: string; name: string; flight_time: string; status: string; radius_m: number; user_id: string | null; shared: number; first_name: string | null; last_name: string | null; email: string | null; created_at: string };
 
-export default async function Briefings({ searchParams }: { searchParams: Promise<{ q?: string; scope?: string }> }) {
+export default async function Briefings({ searchParams }: { searchParams: Promise<{ q?: string | string[]; scope?: string | string[] }> }) {
   const user = await requireUser();
-  const { q = "", scope = "mine" } = await searchParams;
+  const sp = await searchParams;
+  const q = firstParam(sp.q);
+  const scope = firstParam(sp.scope) || "mine";
   // % och _ i sökordet ska matcha bokstavligt (#37)
   const like = `%${escapeLike(String(q).slice(0, 200))}%`;
   const rows = db
     .prepare(
       `SELECT b.id, b.name, b.flight_time, b.status, b.radius_m, b.user_id, b.shared, b.created_at, u.first_name, u.last_name, u.email
-       FROM briefings b JOIN users u ON u.id = b.user_id
+       FROM briefings b LEFT JOIN users u ON u.id = b.user_id
        WHERE b.org_id = ? AND ${scope === "org" ? "(b.user_id = ? OR b.shared = 1)" : "b.user_id = ?"}
        AND (b.name LIKE ? ESCAPE '\\' OR b.status LIKE ? ESCAPE '\\' OR b.id LIKE ? ESCAPE '\\')
        ORDER BY b.created_at DESC LIMIT 300`

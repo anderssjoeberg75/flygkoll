@@ -1,7 +1,21 @@
 import "./setup";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { csvCell, isEmail, oneOf, optNumber, parseCsv, passwordProblem, safeJson, CLASS_MARKS } from "@/lib/validate";
+import {
+  csvCell,
+  isEmail,
+  oneOf,
+  optNumber,
+  parseCsv,
+  passwordProblem,
+  safeJson,
+  CLASS_MARKS,
+  isChecklistCompleted,
+  kmlStyleId,
+  firstParam,
+  parsePageParam,
+  buildChecklistQuery,
+} from "@/lib/validate";
 
 test("parseCsv: citerade fält med separator, citattecken och radbrytning", () => {
   const rows = parseCsv('datum;plats;anteckning\n2026-05-01 14:30;"Hagaparken; norra";"sa ""hej""\nrad två"\n\n2026-05-02;Bromma;ok\n');
@@ -59,4 +73,48 @@ test("oneOf och optNumber", () => {
   assert.equal(optNumber("abc"), null);
   assert.equal(optNumber("500", 0, 100), null);
   assert.equal(optNumber(""), null);
+});
+
+/* ---------- #44, #45, #49, #56: hjälpfunktioner ---------- */
+
+test("isChecklistCompleted: tom checklista räknas aldrig som genomförd (#44)", () => {
+  assert.equal(isChecklistCompleted([], 0), false);
+  assert.equal(isChecklistCompleted([0], 0), false);
+  assert.equal(isChecklistCompleted([0, 1], 2), true);
+  assert.equal(isChecklistCompleted([0, 0], 2), false);
+  assert.equal(isChecklistCompleted([0], 2), false);
+});
+
+test("kmlStyleId: vitlistar severity mot tillåtna KML-stilar (#44)", () => {
+  assert.equal(kmlStyleId("permission"), "permission");
+  assert.equal(kmlStyleId("caution"), "caution");
+  assert.equal(kmlStyleId("info"), "info");
+  assert.equal(kmlStyleId("op"), "info");
+  assert.equal(kmlStyleId("</styleUrl><script>alert(1)</script>"), "info");
+  assert.equal(kmlStyleId(undefined), "info");
+  assert.equal(kmlStyleId("constructor"), "info");
+});
+
+test("firstParam: hanterar upprepade query-parametrar utan att ge array (#49)", () => {
+  assert.equal(firstParam("standard"), "standard");
+  assert.equal(firstParam(["standard", "simulator"]), "standard");
+  assert.equal(firstParam([]), "");
+  assert.equal(firstParam(undefined), "");
+});
+
+test("parsePageParam: avrundar decimaltal och begränsar extrema sidnummer (#56)", () => {
+  assert.equal(parsePageParam("1.01"), 1);
+  assert.equal(parsePageParam("2.9"), 2);
+  assert.equal(parsePageParam("1e300"), 10_000);
+  assert.equal(parsePageParam("-5"), 1);
+  assert.equal(parsePageParam("0"), 1);
+  assert.equal(parsePageParam("abc"), 1);
+  assert.equal(parsePageParam(["3", "4"]), 3);
+  assert.equal(parsePageParam(undefined), 1);
+});
+
+test("buildChecklistQuery: URL-kodar briefing och drone (#45)", () => {
+  assert.equal(buildChecklistQuery("", ""), "");
+  assert.equal(buildChecklistQuery("abc&drone=evil#x", ""), "?briefing=abc%26drone%3Devil%23x");
+  assert.equal(buildChecklistQuery("b1", "d&1"), "?briefing=b1&drone=d%261");
 });

@@ -32,6 +32,39 @@ export function checkedItems(v: unknown, n: number): number[] {
   return [...set].sort((a, b) => a - b);
 }
 
+/** Sant endast när checklistan har minst en punkt och alla punkter är avbockade (#44). */
+export function isChecklistCompleted(checked: unknown, totalItems: number): boolean {
+  return totalItems > 0 && checkedItems(checked, totalItems).length === totalItems;
+}
+
+const KML_SEVERITY_STYLES = new Set(["permission", "caution", "info"]);
+
+/** Vitlistar severity-värden för KML styleUrl (#44). */
+export function kmlStyleId(severity: unknown): string {
+  const s = typeof severity === "string" ? severity : "";
+  return KML_SEVERITY_STYLES.has(s) ? s : "info";
+}
+
+/** Plockar första värdet ur en Next.js query-parameter så att upprepade parametrar inte blir arrayer (#49). */
+export function firstParam(v: string | string[] | undefined): string {
+  return Array.isArray(v) ? (v[0] ?? "") : (v ?? "");
+}
+
+/** Tolkar ?page som ett heltal i [1, maxPage] så att decimaltal/extrema tal aldrig ger SQLite-fel (#56). */
+export function parsePageParam(v: string | string[] | undefined, maxPage = 10_000): number {
+  const n = Math.floor(Number(firstParam(v)));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(maxPage, n);
+}
+
+/** Bygger URL-kodad query-sträng för checklista kopplad till briefing/drönare (#45). */
+export function buildChecklistQuery(briefing: string, drone: string): string {
+  if (!briefing) return "";
+  const p = new URLSearchParams({ briefing });
+  if (drone) p.set("drone", drone);
+  return `?${p.toString()}`;
+}
+
 /* ---------- flygloggar ---------- */
 
 /** Tidigaste rimliga tidsstämpel i en flyglogg. */

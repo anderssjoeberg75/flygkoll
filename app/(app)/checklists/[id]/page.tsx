@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser, displayName } from "@/lib/auth";
-import { safeJson } from "@/lib/validate";
+import { firstParam, safeJson } from "@/lib/validate";
 import { db } from "@/lib/db";
 import { listDrones } from "@/lib/fleet";
 import { fmtDateTime } from "@/lib/format";
@@ -13,16 +13,18 @@ export default async function RunChecklist({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams?: Promise<{ briefing?: string; drone?: string }>;
+  searchParams?: Promise<{ briefing?: string | string[]; drone?: string | string[] }>;
 }) {
   const { id } = await params;
   const sp = searchParams ? await searchParams : undefined;
+  const briefing = firstParam(sp?.briefing);
+  const drone = firstParam(sp?.drone);
   const user = await requireUser();
   const c = db.prepare("SELECT * FROM checklists WHERE id = ? AND org_id = ?").get(id, user.org_id) as { id: string; name: string; items: string; drone_id: string | null } | undefined;
   if (!c) notFound();
   const runs = db
-    .prepare("SELECT r.created_at, r.completed, r.checked, u.first_name, u.last_name, u.email, d.name AS drone FROM checklist_runs r JOIN users u ON u.id = r.user_id LEFT JOIN drones d ON d.id = r.drone_id WHERE r.checklist_id = ? ORDER BY r.created_at DESC LIMIT 15")
-    .all(id) as { created_at: string; completed: number; checked: string; first_name: string; last_name: string; email: string; drone: string | null }[];
+    .prepare("SELECT r.created_at, r.completed, r.checked, u.first_name, u.last_name, u.email, d.name AS drone FROM checklist_runs r LEFT JOIN users u ON u.id = r.user_id LEFT JOIN drones d ON d.id = r.drone_id WHERE r.checklist_id = ? ORDER BY r.created_at DESC LIMIT 15")
+    .all(id) as { created_at: string; completed: number; checked: string; first_name: string | null; last_name: string | null; email: string | null; drone: string | null }[];
   const items = safeJson<string[]>(c.items, []);
   return (
     <>
@@ -30,7 +32,7 @@ export default async function RunChecklist({
         <div>
           <h1>{c.name}</h1>
           <p className="muted" style={{ margin: 0 }}>
-            {items.length} punkter{sp?.briefing ? " · Kopplad till briefing" : ""}
+            {items.length} punkter{briefing ? " · Kopplad till briefing" : ""}
           </p>
         </div>
         {user.role === "admin" && (
@@ -46,8 +48,8 @@ export default async function RunChecklist({
           id={id}
           items={items}
           drones={listDrones(user.org_id).map((d) => ({ id: d.id, name: d.name }))}
-          defaultDrone={sp?.drone || c.drone_id || user.default_drone_id}
-          briefingId={sp?.briefing || null}
+          defaultDrone={drone || c.drone_id || user.default_drone_id}
+          briefingId={briefing || null}
         />
         <div className="card">
           <h2>Senaste genomgångar</h2>

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getActiveUser } from "@/lib/auth";
-import { blockedFor, hit, type Limit } from "@/lib/ratelimit";
+import { takeSlot, type Limit } from "@/lib/ratelimit";
 import { BusyError, searchPlace } from "@/lib/sources";
 
 const MAX_QUERY = 200;
@@ -14,11 +14,10 @@ export async function GET(req: Request) {
 
   // Nominatim tillåter ~1 anrop/s för hela servern – en användare får inte fylla kön (#35)
   const limits: Limit[] = [{ key: `geocode:${user.id}`, max: 30, windowMs: 60e3 }];
-  const wait = blockedFor(limits);
+  const wait = takeSlot(limits);
   if (wait > 0) {
     return NextResponse.json({ error: "För många sökningar – vänta en stund." }, { status: 429, headers: { "Retry-After": String(Math.ceil(wait / 1000)) } });
   }
-  hit(limits);
 
   try {
     return NextResponse.json(await searchPlace(q));

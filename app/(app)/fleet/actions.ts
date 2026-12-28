@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { requireUser, requireWriter } from "@/lib/auth";
 import { db, newId } from "@/lib/db";
-import { droneHours, getDrone } from "@/lib/fleet";
+import { droneHours, getDrone, updateScheduleAfterMaintenance } from "@/lib/fleet";
 import { parseLocalStockholm } from "@/lib/format";
 import { CLASS_MARKS, oneOf, optNumber, text } from "@/lib/validate";
 
@@ -82,7 +82,7 @@ export async function logMaintenance(droneId: string, fd: FormData) {
     newId(), droneId, scheduleId, user.id, wt, done.toISOString(), text(fd.get("notes"), 10_000)
   );
   if (scheduleId) {
-    db.prepare("UPDATE maint_schedules SET last_done_at = ?, last_done_hours = ? WHERE id = ? AND drone_id = ?").run(done.toISOString(), droneHours(droneId), scheduleId, droneId);
+    updateScheduleAfterMaintenance(droneId, scheduleId, done.toISOString());
   }
   revalidatePath(`/fleet/${droneId}`);
 }

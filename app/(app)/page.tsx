@@ -98,7 +98,7 @@ export default async function Dashboard() {
             </div>
             <h2 style={{ margin: 0, fontSize: "2rem", lineHeight: 1.15 }}>{HEADLINE[latest.status] ?? "Senaste briefingen"}</h2>
             <p style={{ margin: 0, color: "#b8bec7", maxWidth: "46ch" }}>
-              {affected ? `${affected} område(n) berör flygningen.` : `Inga överlappande zoner inom ${latest.radius_m} m.`} Giltig {fmtDateTime(latest.from)}–{fmtTime(latest.to)}.
+              {affected ? `${affected} område(n) berör flygningen.` : latest.status === "CAUTION" ? "Väder- eller säkerhetsvarning i flygfönstret." : `Inga överlappande zoner inom ${latest.radius_m} m.`} Giltig {fmtDateTime(latest.from)}–{fmtTime(latest.to)}.
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12 }}>
               <div className="chip"><span className="k">Vind 10 m</span><span className="v">{windNow !== null ? windNow.toFixed(1).replace(".", ",") : "–"}<small> m/s</small></span></div>

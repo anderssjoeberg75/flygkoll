@@ -41,9 +41,19 @@ class LruCache<T> {
     }
     this.map.set(key, { at: Date.now(), ttl, data });
   }
+
+  keys(): string[] {
+    return [...this.map.keys()];
+  }
+
+  clear() {
+    this.map.clear();
+  }
 }
 
 const memoryCache = new LruCache<unknown>(500);
+/** Separat mindre cache för användarstyrda platssökningar så att de inte kan tränga ut LFV/SMHI (#55). */
+const geocodeCache = new LruCache<unknown>(200);
 
 /* ---------- Nominatim rate limiting (max 1 anrop/sekund, #11) ---------- */
 
@@ -140,7 +150,7 @@ async function doFetchBody(url: string, kind: BodyKind, ms: number, retries: num
 const DISK_DIR = path.join(process.cwd(), "data", "cache");
 const inflight = new Map<string, Promise<unknown>>();
 
-async function diskCachedJson<T>(key: string, url: string, ttlMs: number, timeoutMs: number): Promise<T> {
+async function diskCached<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
   const file = path.join(DISK_DIR, crypto.createHash("sha1").update(key).digest("hex") + ".json");
   try {
     const st = await fs.stat(file);
@@ -150,7 +160,7 @@ async function diskCachedJson<T>(key: string, url: string, ttlMs: number, timeou
   }
   if (!inflight.has(key)) {
     const p = (async () => {
-      const data = await fetchBody(url, "json", timeoutMs);
+      const data = await fetcher();
       await fs.mkdir(DISK_DIR, { recursive: true });
       await fs.writeFile(file, JSON.stringify(data));
       return data;
@@ -160,16 +170,24 @@ async function diskCachedJson<T>(key: string, url: string, ttlMs: number, timeou
   return inflight.get(key) as Promise<T>;
 }
 
-/** Låter en långsam hämtning fortsätta i bakgrunden men ger upp väntan efter ms. */
+/** Låter en långsam hämtning fortsätta i bakgrunden men ger upp väntan efter ms. Rensar alltid sin timer (#56). */
 export function within<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
-  return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<T>((_, rej) => {
+      timer = setTimeout(() => rej(new Error(msg)), ms);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
-async function cachedJson<T>(url: string, ttlMs: number, timeoutMs = 15000): Promise<T> {
-  const hit = memoryCache.get(url);
+async function cachedJson<T>(url: string, ttlMs: number, timeoutMs = 15000, cache: LruCache<unknown> = memoryCache): Promise<T> {
+  const hit = cache.get(url);
   if (hit !== undefined) return hit as T;
   const data = (await fetchBody(url, "json", timeoutMs)) as T;
-  memoryCache.set(url, data, ttlMs);
+  cache.set(url, data, ttlMs);
   return data;
 }
 
@@ -234,7 +252,8 @@ export async function uasZones(ttl = 6 * HOUR): Promise<FeatureCollection> {
   if (cachedUasZones && Date.now() - cachedUasZones.at < ttl) {
     return cachedUasZones.data;
   }
-  const raw = await cachedJson<{ features: Ed318Feature[] }>("https://daim.lfv.se/echarts/dronechart/data/uas_zones_ED318.json", ttl);
+  // hämta direkt med fetchBody så rå-JSON inte dubbellagras i memoryCache (#55)
+  const raw = (await fetchBody("https://daim.lfv.se/echarts/dronechart/data/uas_zones_ED318.json", "json")) as { features: Ed318Feature[] };
   const features: Feature[] = [];
   for (const f of raw.features || []) {
     const g = f.geometry;
@@ -363,23 +382,63 @@ export async function windProfile(lat: number, lon: number) {
 
 /* ---------- Naturvårdsverket ---------- */
 
+export type WfsFeatureCollection = FeatureCollection & {
+  numberMatched?: number | string;
+  numberReturned?: number;
+};
+
+/**
+ * Hämtar samtliga sidor från en WFS 2.0.0-tjänst med startIndex och kastar fel om svaret
+ * trunkeras så att ofullständiga naturskyddsdata aldrig cachas eller ger falskt OK (#51).
+ */
+export async function fetchWfsAllPages(
+  fetchPage: (startIndex: number) => Promise<WfsFeatureCollection>,
+  pageSize = 500,
+  maxPages = 10
+): Promise<FeatureCollection> {
+  const all: Feature[] = [];
+  let startIndex = 0;
+  for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+    const page = await fetchPage(startIndex);
+    const feats = Array.isArray(page.features) ? page.features : [];
+    all.push(...feats);
+    const matched = typeof page.numberMatched === "number" && Number.isFinite(page.numberMatched) ? page.numberMatched : null;
+    if (matched !== null) {
+      if (all.length >= matched) return { type: "FeatureCollection", features: all };
+      if (feats.length === 0) throw new Error(`Trunkerad WFS-respons: fick ${all.length} av ${matched} objekt.`);
+    } else if (feats.length < pageSize) {
+      return { type: "FeatureCollection", features: all };
+    }
+    startIndex += feats.length;
+  }
+  throw new Error(`Trunkerad WFS-respons: fler än ${all.length} objekt över ${maxPages} sidor.`);
+}
+
 async function nvWfs(service: "naturvardsregistret" | "n2000", typeName: string, bbox: [number, number, number, number]) {
   // fäst bbox mot ett 0,2°-rutnät så att cachen återanvänds mellan närliggande briefingar
   const g = 0.2;
   const minLon = Math.floor(bbox[0] / g) * g, minLat = Math.floor(bbox[1] / g) * g;
   const maxLon = Math.ceil(bbox[2] / g) * g, maxLat = Math.ceil(bbox[3] / g) * g;
-  const p = new URLSearchParams({
-    service: "WFS",
-    version: "2.0.0",
-    request: "GetFeature",
-    typeNames: typeName,
-    outputFormat: "GEOJSON",
-    srsName: "EPSG:4326",
-    count: "500",
-    bbox: `${minLat.toFixed(2)},${minLon.toFixed(2)},${maxLat.toFixed(2)},${maxLon.toFixed(2)},urn:ogc:def:crs:EPSG::4326`,
-  });
-  const url = `https://geodata.naturvardsverket.se/${service}/wfs?${p}`;
-  return diskCachedJson<FeatureCollection>(`${service}|${typeName}|${minLon.toFixed(2)},${minLat.toFixed(2)},${maxLon.toFixed(2)},${maxLat.toFixed(2)}`, url, 7 * 24 * HOUR, 120000);
+  const pageSize = 500;
+  const bboxParam = `${minLat.toFixed(2)},${minLon.toFixed(2)},${maxLat.toFixed(2)},${maxLon.toFixed(2)},urn:ogc:def:crs:EPSG::4326`;
+  const key = `v2|${service}|${typeName}|${minLon.toFixed(2)},${minLat.toFixed(2)},${maxLon.toFixed(2)},${maxLat.toFixed(2)}`;
+  return diskCached<FeatureCollection>(key, 7 * 24 * HOUR, () =>
+    fetchWfsAllPages(async (startIndex) => {
+      const p = new URLSearchParams({
+        service: "WFS",
+        version: "2.0.0",
+        request: "GetFeature",
+        typeNames: typeName,
+        outputFormat: "GEOJSON",
+        srsName: "EPSG:4326",
+        count: String(pageSize),
+        startIndex: String(startIndex),
+        bbox: bboxParam,
+      });
+      const url = `https://geodata.naturvardsverket.se/${service}/wfs?${p}`;
+      return (await fetchBody(url, "json", 120000)) as WfsFeatureCollection;
+    }, pageSize)
+  );
 }
 
 export async function protectedAreas(bbox: [number, number, number, number]) {
@@ -434,7 +493,8 @@ export async function kpForecast(from: Date, to?: Date) {
 /* ---------- GPS-störning (GPSJam, ADS-B-baserad, H3 res 4) ---------- */
 
 type ParsedGpsJam = Map<string, { good: number; bad: number }>;
-const parsedGpsJamCache = new Map<string, { at: number; map: ParsedGpsJam }>();
+/** Behåller bara senaste dygnets tolkade världskarta för att undvika obegränsad minnestillväxt (#48). */
+let parsedGpsJam: { date: string; map: ParsedGpsJam } | null = null;
 
 export async function gpsInterference(lat: number, lon: number) {
   const manifest = await cachedText("https://gpsjam.org/data/manifest.csv", 6 * HOUR);
@@ -442,9 +502,10 @@ export async function gpsInterference(lat: number, lon: number) {
   const last = dates[dates.length - 1];
   if (!last) throw new Error("Tom manifest");
 
-  let parsed = parsedGpsJamCache.get(last)?.map;
+  let parsed = parsedGpsJam?.date === last ? parsedGpsJam.map : undefined;
   if (!parsed) {
-    const csv = await cachedText(`https://gpsjam.org/data/${last}-h3_4.csv`, 12 * HOUR);
+    // hämta rå CSV utan att lägga flera MB text i memoryCache (#48, #55)
+    const csv = await fetchBody(`https://gpsjam.org/data/${last}-h3_4.csv`, "text", 30000);
     parsed = new Map<string, { good: number; bad: number }>();
     for (const line of csv.split("\n")) {
       const parts = line.split(",");
@@ -452,7 +513,7 @@ export async function gpsInterference(lat: number, lon: number) {
         parsed.set(parts[0], { good: +parts[1] || 0, bad: +parts[2] || 0 });
       }
     }
-    parsedGpsJamCache.set(last, { at: Date.now(), map: parsed });
+    parsedGpsJam = { date: last, map: parsed };
   }
 
   const cell = latLngToCell(lat, lon, 4);
@@ -479,7 +540,9 @@ export async function reverseGeocode(lat: number, lon: number): Promise<string> 
   const rLon = lon.toFixed(3);
   const j = await cachedJson<{ address?: Record<string, string>; display_name?: string }>(
     `https://nominatim.openstreetmap.org/reverse?format=json&lat=${rLat}&lon=${rLon}&zoom=12&accept-language=sv`,
-    24 * HOUR
+    24 * HOUR,
+    15000,
+    geocodeCache
   );
   const a = j.address || {};
   return a.city || a.town || a.village || a.municipality || a.county || j.display_name?.split(",")[0] || `${rLat}, ${rLon}`;
@@ -487,5 +550,24 @@ export async function reverseGeocode(lat: number, lon: number): Promise<string> 
 
 export async function searchPlace(q: string) {
   const p = new URLSearchParams({ q, format: "json", countrycodes: "se", limit: "6", "accept-language": "sv" });
-  return cachedJson<{ display_name: string; lat: string; lon: string }[]>(`https://nominatim.openstreetmap.org/search?${p}`, 24 * HOUR);
+  return cachedJson<{ display_name: string; lat: string; lon: string }[]>(
+    `https://nominatim.openstreetmap.org/search?${p}`,
+    24 * HOUR,
+    15000,
+    geocodeCache
+  );
 }
+
+/** Hjälpare för enhetstester av cache-isolering och storleksgränser (#48, #55). */
+export const _testCaches = {
+  memoryKeys: () => memoryCache.keys(),
+  geocodeKeys: () => geocodeCache.keys(),
+  gpsJamSize: () => (parsedGpsJam ? 1 : 0),
+  clearMemory: () => memoryCache.clear(),
+  clear: () => {
+    memoryCache.clear();
+    geocodeCache.clear();
+    parsedGpsJam = null;
+    cachedUasZones = null;
+  },
+};

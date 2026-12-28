@@ -2,10 +2,10 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { requireWriter } from "@/lib/auth";
+import { requireAdmin, requireWriter } from "@/lib/auth";
 import { db, newId } from "@/lib/db";
 import { getAccessibleBriefing } from "@/lib/access";
-import { CHECKLIST_KINDS, checkedItems, oneOf, safeJson, text } from "@/lib/validate";
+import { CHECKLIST_KINDS, checkedItems, isChecklistCompleted, oneOf, safeJson, text } from "@/lib/validate";
 
 function items(fd: FormData) {
   return String(fd.get("items") || "")
@@ -16,7 +16,7 @@ function items(fd: FormData) {
 }
 
 export async function saveChecklist(fd: FormData) {
-  const user = await requireWriter();
+  const user = await requireAdmin();
   const id = String(fd.get("id") || "").trim();
   const name = text(fd.get("name"), 200) || "Checklista";
   const kind = oneOf(fd.get("kind"), CHECKLIST_KINDS, "custom");
@@ -41,7 +41,7 @@ export async function saveChecklist(fd: FormData) {
 }
 
 export async function duplicateChecklist(id: string) {
-  const user = await requireWriter();
+  const user = await requireAdmin();
   const c = db.prepare("SELECT * FROM checklists WHERE id = ? AND org_id = ?").get(id, user.org_id) as { name: string; kind: string; items: string } | undefined;
   if (!c) return;
   const nid = newId();
@@ -50,7 +50,7 @@ export async function duplicateChecklist(id: string) {
 }
 
 export async function deleteChecklist(id: string) {
-  const user = await requireWriter();
+  const user = await requireAdmin();
   db.prepare("DELETE FROM checklists WHERE id = ? AND org_id = ?").run(id, user.org_id);
   redirect("/checklists");
 }
@@ -74,7 +74,7 @@ export async function saveRun(checklistId: string, droneId: string | null, check
   const valid = checkedItems(checked, n);
   const nid = newId();
   db.prepare("INSERT INTO checklist_runs (id, checklist_id, user_id, drone_id, briefing_id, checked, completed) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-    nid, checklistId, user.id, validDrone, validBriefing, JSON.stringify(valid), valid.length === n ? 1 : 0
+    nid, checklistId, user.id, validDrone, validBriefing, JSON.stringify(valid), isChecklistCompleted(valid, n) ? 1 : 0
   );
   revalidatePath(`/checklists/${checklistId}`);
   return { ok: true, id: nid };

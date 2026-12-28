@@ -7,8 +7,8 @@ import { db, newId } from "@/lib/db";
 import { buildBriefing } from "@/lib/briefing";
 import { getDrone } from "@/lib/fleet";
 import { parseLocalStockholm } from "@/lib/format";
-import { getAccessibleBriefing } from "@/lib/access";
-import { blockedFor, hit, type Limit } from "@/lib/ratelimit";
+import { deleteBriefingRecord, getAccessibleBriefing, renameBriefingRecord } from "@/lib/access";
+import { takeSlot, type Limit } from "@/lib/ratelimit";
 import { optNumber, text } from "@/lib/validate";
 import { isInSweden } from "@/lib/boundary";
 
@@ -25,10 +25,7 @@ const briefingLimits = (userId: string): Limit[] => [
 
 /** Väntetid i ms om användaren har skapat för många briefingar, annars 0 – och räknar försöket. */
 function takeBriefingSlot(userId: string): number {
-  const limits = briefingLimits(userId);
-  const wait = blockedFor(limits);
-  if (wait === 0) hit(limits);
-  return wait;
+  return takeSlot(briefingLimits(userId));
 }
 
 async function generate(params: { lat: number; lon: number; radius: number; when: Date; durationH: number; droneId: string | null; name?: string }) {
@@ -89,14 +86,14 @@ export async function rerunBriefing(id: string, keepTime: boolean) {
 
 export async function deleteBriefing(id: string) {
   const user = await requireWriter();
-  db.prepare("DELETE FROM briefings WHERE id = ? AND org_id = ? AND (user_id = ? OR ? = 'admin')").run(id, user.org_id, user.id, user.role);
+  deleteBriefingRecord(user, id);
   revalidatePath("/briefings");
 }
 
 export async function renameBriefing(id: string, fd: FormData) {
   const user = await requireWriter();
   const name = text(fd.get("name"), 200);
-  if (name && getAccessibleBriefing(user, id)) db.prepare("UPDATE briefings SET name = ? WHERE id = ? AND org_id = ?").run(name, id, user.org_id);
+  if (name) renameBriefingRecord(user, id, name);
   revalidatePath(`/briefings/${id}`);
 }
 

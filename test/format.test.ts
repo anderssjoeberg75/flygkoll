@@ -1,7 +1,7 @@
 import "./setup";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseLocalStockholm, toLocalInput } from "@/lib/format";
+import { parseLocalStockholm, toLocalInput, groupHoursStockholm } from "@/lib/format";
 import { isInSweden } from "@/lib/boundary";
 
 test("parseLocalStockholm: natten då sommartid börjar", () => {
@@ -62,4 +62,20 @@ test("isInSweden: svenska orter och grannländer", () => {
     ["Trondheim", 63.43, 10.4, false],
   ];
   for (const [name, lat, lon, expected] of cases) assert.equal(isInSweden(lat, lon), expected, name);
+});
+
+/* ---------- #53: Timstatistik grupperas i svensk tid (Europe/Stockholm) ---------- */
+
+test("groupHoursStockholm grupperar briefingar i svensk tid vid sommar- och vintertid (#53)", () => {
+  const grouped = groupHoursStockholm([
+    "2026-01-15T11:30:00.000Z", // vintertid UTC+1 -> 12
+    "2026-06-15T10:15:00.000Z", // sommartid UTC+2 -> 12
+    "2026-06-15T22:30:00.000Z", // sommartid UTC+2 -> 00 (midnatt nästa dygn)
+    "2026-01-15T23:10:00.000Z", // vintertid UTC+1 -> 00 (midnatt nästa dygn)
+    "ogiltig",
+  ]);
+  const map = new Map(grouped.map((x) => [x.h, x.n]));
+  assert.equal(map.get(12), 2);
+  assert.equal(map.get(0), 2);
+  assert.equal(map.get(24), undefined);
 });

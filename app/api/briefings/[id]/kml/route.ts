@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import * as turf from "@turf/turf";
 import type { Geometry, Position } from "geojson";
 import { getActiveUser } from "@/lib/auth";
-import { safeJson } from "@/lib/validate";
+import { kmlStyleId, safeJson } from "@/lib/validate";
 import { db } from "@/lib/db";
 import type { BriefingResult } from "@/lib/briefing";
 
@@ -39,16 +39,17 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
     .join("");
   const marks = r.map.features
     .filter((f) => f.geometry)
-    .map((f) => `<Placemark><name>${esc(f.properties?.name)}</name><description>${esc(f.properties?.layer)}</description><styleUrl>#${f.properties?.severity ?? "info"}</styleUrl>${geom(f.geometry!)}</Placemark>`)
+    .map((f) => `<Placemark><name>${esc(f.properties?.name)}</name><description>${esc(f.properties?.layer)}</description><styleUrl>#${kmlStyleId(f.properties?.severity)}</styleUrl>${geom(f.geometry!)}</Placemark>`)
     .join("");
   const kml = `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(row.name)}</name>${styles}
 <Placemark><name>Operationsområde (${r.radius_m} m)</name><styleUrl>#op</styleUrl>${geom(op.geometry)}</Placemark>
 <Folder><name>Luftrum och områden</name>${marks}</Folder></Document></kml>`;
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "") || "export";
   return new NextResponse(kml, {
     headers: {
       "Content-Type": "application/vnd.google-earth.kml+xml",
-      "Content-Disposition": `attachment; filename="briefing-${id}.kml"`,
+      "Content-Disposition": `attachment; filename="briefing-${safeId}.kml"`,
     },
   });
 }

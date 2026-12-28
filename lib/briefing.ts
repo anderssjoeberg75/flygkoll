@@ -126,6 +126,91 @@ function trimProps(p: Record<string, unknown> | null): Record<string, unknown> {
  */
 const CRITICAL_OTHER = new Set(["nr", "n2k", "smhi"]);
 
+/** Kontrollerar om solen är under horisonten någon gång under flygfönstret [from, to] (#47). */
+export function hasDarknessInWindow(from: Date, to: Date, lat: number, lon: number): boolean {
+  const sunUpAt = (d: Date) => SunCalc.getPosition(d, lat, lon).altitude > -0.833 * (Math.PI / 180);
+  const start = from.getTime();
+  const end = to.getTime();
+  for (let t = start; t <= end; t += 10 * 60e3) {
+    if (!sunUpAt(new Date(t))) return true;
+  }
+  return !sunUpAt(to);
+}
+
+/** Tolkar en UAS-zons undre höjdgräns ("60 m AGL", "45.7 m AGL", "200 ft AGL", "90 M AGL", "120 m AMSL") (#54). */
+export function parseUasLowerMeters(lower: string | undefined): { meters: number; reference: "AGL" | "AMSL" | "OTHER" } | null {
+  if (!lower) return null;
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*(m|ft)\b(?:\s+([a-z]+))?/i.exec(lower);
+  if (!m) return null;
+  const rawVal = Number(m[1].replace(",", "."));
+  if (!Number.isFinite(rawVal)) return null;
+  const unit = m[2].toLowerCase();
+  const meters = Math.floor(unit === "ft" ? rawVal * 0.3048 : rawVal);
+  const refRaw = (m[3] || "").toUpperCase();
+  const reference: "AGL" | "AMSL" | "OTHER" =
+    !refRaw || refRaw === "AGL" || refRaw === "SFC" || refRaw === "GND"
+      ? "AGL"
+      : refRaw === "AMSL" || refRaw === "MSL"
+        ? "AMSL"
+        : "OTHER";
+  return { meters, reference };
+}
+
+/** Beräknar max tillåten flyghöjd (AGL) och listar eventuella UAS-zoner med AMSL-referens (#54). */
+export function computeMaxHeight(hits: Pick<AreaHit, "layer" | "name" | "severity" | "lower">[]): {
+  maxHeight: { m: number; reason: string };
+  amslZones: string[];
+} {
+  let maxHeight = { m: 120, reason: "Öppen kategori" };
+  if (hits.some((h) => ["CTR", "TIZ", "ATZ"].includes(h.layer))) {
+    maxHeight = { m: 50, reason: "Inom kontrollerat luftrum/TIZ utan tillstånd" };
+  }
+  const amslZones: string[] = [];
+  for (const h of hits) {
+    if (h.layer !== "UAS" || h.severity === "info") continue;
+    const parsed = parseUasLowerMeters(h.lower);
+    if (!parsed || parsed.meters <= 0) continue;
+    if (parsed.reference === "AGL") {
+      if (parsed.meters < maxHeight.m) {
+        maxHeight = { m: parsed.meters, reason: `Under UAS-zon ${h.name}` };
+      }
+    } else if (parsed.reference === "AMSL") {
+      amslZones.push(h.name);
+    }
+  }
+  return { maxHeight, amslZones };
+}
+
+/**
+ * Beräknar briefingens samlade status utifrån luftrumsträffar, källstatus, farliga driftmeddelanden
+ * (röd vind, åska, hög GPS-störning), aktiva SMHI-varningar samt eventuell saknad väderprognos (#50).
+ */
+export function computeBriefingStatus(args: {
+  hits: Pick<AreaHit, "severity">[];
+  sources: SourceStatus[];
+  notices: Pick<BriefingResult["notices"][number], "level">[];
+  warningsCount: number;
+  weatherMissing: boolean;
+}): BriefingResult["status"] {
+  const sevRank: Record<Severity, number> = { permission: 2, caution: 1, info: 0 };
+  const worst = args.hits.reduce((m, h) => Math.max(m, sevRank[h.severity]), 0);
+  let status: BriefingResult["status"] = worst === 2 ? "PERMISSION" : worst === 1 ? "CAUTION" : "OK";
+
+  // ett grönt/gult besked får inte ges när en kritisk källa saknas (#1, #34)
+  if (assessSources(args.sources).critical.length > 0) {
+    return status === "PERMISSION" ? "PERMISSION" : "INCOMPLETE";
+  }
+
+  // farligt väder, aktiva SMHI-varningar, hög GPS-störning eller saknad väderprognos ger minst CAUTION (#50)
+  if (
+    status === "OK" &&
+    (args.notices.some((n) => n.level === "danger") || args.warningsCount > 0 || args.weatherMissing)
+  ) {
+    status = "CAUTION";
+  }
+  return status;
+}
+
 /** Delar upp fallerade källor i kritiska (ger status INCOMPLETE) och övriga (ger en varning). */
 export function assessSources(sources: SourceStatus[]) {
   const failed = sources.filter((s) => !s.ok);
@@ -415,20 +500,8 @@ export async function buildBriefing(opts: {
 
   const sevRank: Record<Severity, number> = { permission: 2, caution: 1, info: 0 };
   hits.sort((a, b) => sevRank[b.severity] - sevRank[a.severity]);
-  const worst = hits.reduce((m, h) => Math.max(m, sevRank[h.severity]), 0);
-  let status: BriefingResult["status"] = worst === 2 ? "PERMISSION" : worst === 1 ? "CAUTION" : "OK";
 
-  // ett grönt/gult besked får inte ges när en kritisk källa saknas (#1, #34)
-  if (assessSources(sources).critical.length > 0) {
-    status = status === "PERMISSION" ? "PERMISSION" : "INCOMPLETE";
-  }
-
-  let maxHeight = { m: 120, reason: "Öppen kategori" };
-  if (hits.some((h) => ["CTR", "TIZ", "ATZ"].includes(h.layer))) maxHeight = { m: 50, reason: "Inom kontrollerat luftrum/TIZ utan tillstånd" };
-  for (const h of hits.filter((x) => x.layer === "UAS" && x.severity !== "info")) {
-    const m = h.lower?.match(/^(\d+)\s*m/);
-    if (m && +m[1] > 0 && +m[1] < maxHeight.m) maxHeight = { m: +m[1], reason: `Under UAS-zon ${h.name}` };
-  }
+  const { maxHeight, amslZones } = computeMaxHeight(hits);
 
   // väder
   const hoursAll = (smhi || []).map(toRow);
@@ -459,20 +532,42 @@ export async function buildBriefing(opts: {
   const sc = SunCalc.getTimes(day, lat, lon);
   const safe = (d: Date | null | undefined) => (d && !isNaN(d.getTime()) ? d.toISOString() : null);
   const sun = { sunrise: safe(sc.sunrise), sunset: safe(sc.sunset), dawn: safe(sc.dawn), dusk: safe(sc.dusk) };
-  const sunUpAt = (d: Date) => SunCalc.getPosition(d, lat, lon).altitude > -0.833 * (Math.PI / 180);
 
   const notices: BriefingResult["notices"] = sourceNotices(sources);
+  const activeWarnings = warnings || [];
 
   const windNow = wp[0]?.w10 ?? atStart?.wind ?? null;
+  const weatherMissing = windNow === null && checkRows.length === 0;
   const windMax = Math.max(
     ...wp.map((w) => Math.max(w.w120, w.gust)),
     atStart?.gust ?? 0,
     smhiMaxGust
   );
-  if (windNow === null) notices.push({ level: "info", title: "Vinddata saknas", text: "Prognos saknas för vald tid. Skapa briefingen närmare flygtillfället." });
-  else if (windMax >= opts.windRed) notices.push({ level: "danger", title: "Hård vind i flygfönstret", text: `Vind/byar upp till ${windMax.toFixed(1)} m/s i flygfönstret överstiger röd gräns (${opts.windRed} m/s).` });
-  else if (windMax >= opts.windYellow) notices.push({ level: "warn", title: "Byig vind i flygfönstret", text: `Vind/byar upp till ${windMax.toFixed(1)} m/s – över gul gräns (${opts.windYellow} m/s).` });
-  if (!sunUpAt(from) || !sunUpAt(to)) notices.push({ level: "warn", title: "Mörkerflygning", text: "Delar av flygfönstret ligger utanför dagsljus. Grönt blinkande ljus krävs på drönaren i öppen kategori." });
+  if (windNow === null) {
+    notices.push({ level: "warn", title: "Vinddata saknas", text: "Prognos saknas för vald tid. Skapa briefingen närmare flygtillfället." });
+  } else if (windMax >= opts.windRed) {
+    notices.push({ level: "danger", title: "Hård vind i flygfönstret", text: `Vind/byar upp till ${windMax.toFixed(1)} m/s i flygfönstret överstiger röd gräns (${opts.windRed} m/s).` });
+  } else if (windMax >= opts.windYellow) {
+    notices.push({ level: "warn", title: "Byig vind i flygfönstret", text: `Vind/byar upp till ${windMax.toFixed(1)} m/s – över gul gräns (${opts.windYellow} m/s).` });
+  }
+  if (activeWarnings.length > 0) {
+    const severe = activeWarnings.some((w) => w.levelCode === "RED" || w.levelCode === "ORANGE");
+    notices.push({
+      level: severe ? "danger" : "warn",
+      title: "Aktiv SMHI-vädervarning",
+      text: `${activeWarnings.map((w) => `${w.level}: ${w.description}`).join("; ")}. Se vädervarningar nedan.`,
+    });
+  }
+  if (amslZones.length > 0) {
+    notices.push({
+      level: "warn",
+      title: "UAS-zon med höjdgräns i AMSL",
+      text: `Undre höjdgräns för ${amslZones.join(", ")} anges över havet (AMSL) och inte över mark (AGL). Kontrollera terränghöjden på platsen.`,
+    });
+  }
+  if (hasDarknessInWindow(from, to, lat, lon)) {
+    notices.push({ level: "warn", title: "Mörkerflygning", text: "Delar av flygfönstret ligger utanför dagsljus. Grönt blinkande ljus krävs på drönaren i öppen kategori." });
+  }
   if (minVisRow && minVisRow.vis !== null && minVisRow.vis < 3) {
     notices.push({ level: "warn", title: "Nedsatt sikt i flygfönstret", text: `Prognostiserad sikt ner till ${minVisRow.vis} km (${fmtTime(minVisRow.time)}). Säkerställ VLOS under hela flygningen.` });
   }
@@ -487,6 +582,14 @@ export async function buildBriefing(opts: {
   if (notamList.some((n) => n.isArea)) notices.push({ level: "warn", title: "NOTAM-områden i närheten", text: "Det finns aktiva NOTAM-områden nära operationsområdet. Läs dem nedan." });
   notices.push({ level: "info", title: "Skyddsobjekt ingår inte", text: "Kontrollera alltid om det finns skyddsobjekt (t.ex. militära anläggningar) i området – drönarflygning där kräver tillstånd." });
 
+  const status = computeBriefingStatus({
+    hits,
+    sources,
+    notices,
+    warningsCount: activeWarnings.length,
+    weatherMissing: weatherMissing || windNow === null,
+  });
+
   return {
     version: 1,
     place: place as string,
@@ -500,7 +603,7 @@ export async function buildBriefing(opts: {
     hits,
     notams: notamList.slice(0, 40),
     weather: { atStart, hours, windProfile: wp },
-    warnings: warnings || [],
+    warnings: activeWarnings,
     sun,
     kp,
     gnss,

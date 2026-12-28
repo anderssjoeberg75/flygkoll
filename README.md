@@ -71,14 +71,18 @@ FLYGKOLL_TRUST_PROXY=1   # antal proxies framför appen (oftast 1)
 ```
 
 Utan variabeln ignoreras `X-Forwarded-For`/`X-Real-IP` helt, eftersom vem som helst kan skicka dem. Då gäller bara
-spärren per e-post och en gemensam gräns för nya registreringar. Med variabeln används den adress som den betrodda
-proxyn själv har lagt till (längst till höger), så headern måste sättas av proxyn: Caddy gör det automatiskt; i nginx
-`proxy_set_header X-Forwarded-For $remote_addr;` (skriver över) eller `$proxy_add_x_forwarded_for` (lägger till sist).
-Exponera inte appens port direkt mot internet när `FLYGKOLL_TRUST_PROXY` är satt.
+spärren per e-post (30 försök/15 min) och en gemensam gräns för nya registreringar – tänk på att någon som känner till en
+e-postadress då i teorin kan utlösa 15-minutersspärren för det kontot. Sätt därför `FLYGKOLL_TRUST_PROXY=1` bakom en
+reverse proxy i produktion så att den striktare spärren per e-post + IP slår till först. Med variabeln används den adress
+som den betrodda proxyn själv har lagt till (längst till höger), så headern måste sättas av proxyn: Caddy gör det
+automatiskt; i nginx `proxy_set_header X-Forwarded-For $remote_addr;` (skriver över) eller `$proxy_add_x_forwarded_for`
+(lägger till sist). Exponera inte appens port direkt mot internet när `FLYGKOLL_TRUST_PROXY` är satt.
 
 Säkerhet i korthet: lösenord måste vara minst 10 tecken och inte vara vanliga eller innehålla e-postadressen.
-Appen skickar en strikt Content-Security-Policy och laddar inga resurser från tredje part förutom kartplattor –
-typsnitten följer med appen. Offlinesparade sidor i webbläsaren raderas vid utloggning.
+Dela tillfälliga lösenord från **Lägg till medlem** över en separat, skyddad kanal – mottagaren tvingas byta lösenord vid
+första inloggningen och kommer inte åt appen eller API:er innan bytet är gjort. Sessions-ID roteras vid inloggning och
+lösenordsbyte. Appen skickar en strikt Content-Security-Policy och laddar inga resurser från tredje part förutom
+kartplattor – typsnitten följer med appen. Offlinesparade sidor i webbläsaren raderas vid utloggning.
 
 ## Datakällor (hämtas server-side, parallellt)
 
