@@ -283,3 +283,28 @@ test("login, changePassword och addMember använder atomär takeSlot-spärr för
   assert.ok(addMemberBody.includes("takeSlot("), "addMember ska vara rate-limitad (#43)");
 });
 
+test("initDatabase sätter busy_timeout och använder IMMEDIATE-transaktion så parallella processer inte får SQLITE_BUSY_SNAPSHOT", () => {
+  const os = require("node:os") as typeof import("node:os");
+  const tmpFile = path.join(os.tmpdir(), `flygkoll-init-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+  try {
+    const d1 = new Database(tmpFile);
+    const d2 = new Database(tmpFile);
+    try {
+      initDatabase(d1);
+      initDatabase(d2);
+      const timeout = d1.pragma("busy_timeout", { simple: true }) as number;
+      assert.ok(timeout >= 10_000, `Förväntade busy_timeout >= 10000, fick ${timeout}`);
+      const ver = d2.pragma("user_version", { simple: true }) as number;
+      assert.equal(ver, 2);
+    } finally {
+      d1.close();
+      d2.close();
+    }
+  } finally {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try { fs.unlinkSync(tmpFile + suffix); } catch { /* ignore */ }
+    }
+  }
+});
+
+

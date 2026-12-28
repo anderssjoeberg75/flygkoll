@@ -6,9 +6,6 @@ import crypto from "node:crypto";
 const DB_PATH = process.env.FLYGKOLL_DB || path.join(process.cwd(), "data", "flygkoll.db");
 
 const SCHEMA = `
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS orgs (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -174,70 +171,76 @@ CREATE INDEX IF NOT EXISTS idx_checklist_runs_user ON checklist_runs(user_id);
 CREATE INDEX IF NOT EXISTS idx_checklist_runs_checklist ON checklist_runs(checklist_id);
 `;
 
-function runMigrations(database: Database.Database) {
-  const currentVersion = (database.pragma("user_version", { simple: true }) as number) ?? 0;
-  const migrations: { version: number; run: (db: Database.Database) => void }[] = [
-    {
-      version: 1,
-      run: (db) => {
-        // Users table columns
-        const userCols = db.prepare("PRAGMA table_info(users)").all() as { name: string }[];
-        const userColNames = new Set(userCols.map((c) => c.name));
-        if (!userColNames.has("disabled_at")) {
-          db.exec("ALTER TABLE users ADD COLUMN disabled_at TEXT;");
-        }
-        if (!userColNames.has("must_change_password")) {
-          db.exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;");
-        }
+const MIGRATIONS: { version: number; run: (db: Database.Database) => void }[] = [
+  {
+    version: 1,
+    run: (db) => {
+      // Users table columns
+      const userCols = db.prepare("PRAGMA table_info(users)").all() as { name: string }[];
+      const userColNames = new Set(userCols.map((c) => c.name));
+      if (!userColNames.has("disabled_at")) {
+        db.exec("ALTER TABLE users ADD COLUMN disabled_at TEXT;");
+      }
+      if (!userColNames.has("must_change_password")) {
+        db.exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;");
+      }
 
-        // Checklist runs columns (#18)
-        const runCols = db.prepare("PRAGMA table_info(checklist_runs)").all() as { name: string }[];
-        const runColNames = new Set(runCols.map((c) => c.name));
-        if (!runColNames.has("briefing_id")) {
-          db.exec("ALTER TABLE checklist_runs ADD COLUMN briefing_id TEXT;");
-        }
-        if (!runColNames.has("flight_id")) {
-          db.exec("ALTER TABLE checklist_runs ADD COLUMN flight_id TEXT;");
-        }
+      // Checklist runs columns (#18)
+      const runCols = db.prepare("PRAGMA table_info(checklist_runs)").all() as { name: string }[];
+      const runColNames = new Set(runCols.map((c) => c.name));
+      if (!runColNames.has("briefing_id")) {
+        db.exec("ALTER TABLE checklist_runs ADD COLUMN briefing_id TEXT;");
+      }
+      if (!runColNames.has("flight_id")) {
+        db.exec("ALTER TABLE checklist_runs ADD COLUMN flight_id TEXT;");
+      }
 
-        // Indexes (#8, #12)
-        db.exec(`
-          CREATE INDEX IF NOT EXISTS idx_flights_org_started ON flights(org_id, started_at);
-          CREATE INDEX IF NOT EXISTS idx_flights_drone ON flights(drone_id);
-          CREATE INDEX IF NOT EXISTS idx_flights_pilot ON flights(pilot_id);
-          CREATE INDEX IF NOT EXISTS idx_flights_briefing ON flights(briefing_id);
-          CREATE INDEX IF NOT EXISTS idx_briefings_org_created ON briefings(org_id, created_at);
-          CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-          CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
-          CREATE INDEX IF NOT EXISTS idx_maint_sched_drone ON maint_schedules(drone_id);
-          CREATE INDEX IF NOT EXISTS idx_maint_logs_drone_done ON maint_logs(drone_id, done_at);
-          CREATE INDEX IF NOT EXISTS idx_checklist_runs_user ON checklist_runs(user_id);
-          CREATE INDEX IF NOT EXISTS idx_checklist_runs_checklist ON checklist_runs(checklist_id);
-        `);
-      },
+      // Indexes (#8, #12)
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_flights_org_started ON flights(org_id, started_at);
+        CREATE INDEX IF NOT EXISTS idx_flights_drone ON flights(drone_id);
+        CREATE INDEX IF NOT EXISTS idx_flights_pilot ON flights(pilot_id);
+        CREATE INDEX IF NOT EXISTS idx_flights_briefing ON flights(briefing_id);
+        CREATE INDEX IF NOT EXISTS idx_briefings_org_created ON briefings(org_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_maint_sched_drone ON maint_schedules(drone_id);
+        CREATE INDEX IF NOT EXISTS idx_maint_logs_drone_done ON maint_logs(drone_id, done_at);
+        CREATE INDEX IF NOT EXISTS idx_checklist_runs_user ON checklist_runs(user_id);
+        CREATE INDEX IF NOT EXISTS idx_checklist_runs_checklist ON checklist_runs(checklist_id);
+      `);
     },
-    {
-      // Spärr av inloggnings-/registreringsförsök som överlever omstarter och delas mellan processer (#27)
-      version: 2,
-      run: (db) => {
-        db.exec(`
-          CREATE TABLE IF NOT EXISTS rate_limits (
-            key TEXT PRIMARY KEY,
-            count INTEGER NOT NULL,
-            window_start INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
-        `);
-      },
+  },
+  {
+    // Spärr av inloggnings-/registreringsförsök som överlever omstarter och delas mellan processer (#27)
+    version: 2,
+    run: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS rate_limits (
+          key TEXT PRIMARY KEY,
+          count INTEGER NOT NULL,
+          window_start INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
+      `);
     },
-  ];
+  },
+];
 
-  for (const m of migrations) {
-    if (m.version > currentVersion) {
-      database.transaction(() => {
-        m.run(database);
-        database.pragma(`user_version = ${m.version}`);
-      })();
+const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+
+function enableWal(database: Database.Database) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const mode = String(database.pragma("journal_mode", { simple: true }) ?? "").toLowerCase();
+      if (mode !== "wal" && mode !== "memory") {
+        database.pragma("journal_mode = WAL");
+      }
+      return;
+    } catch (e) {
+      const code = (e as { code?: string } | null)?.code ?? "";
+      if (code.startsWith("SQLITE_BUSY") && attempt < 4) continue;
+      throw e;
     }
   }
 }
@@ -248,15 +251,33 @@ declare global {
 }
 
 export function initDatabase(database: Database.Database) {
-  database.exec(SCHEMA);
-  runMigrations(database);
+  database.pragma("busy_timeout = 10000");
+  database.pragma("foreign_keys = ON");
+  enableWal(database);
+
+  const initialVersion = (database.pragma("user_version", { simple: true }) as number) ?? 0;
+  if (initialVersion >= LATEST_VERSION) return;
+
+  // Använd BEGIN IMMEDIATE så parallella arbetare (t.ex. Next.js build-workers) serialiseras
+  // utan SQLITE_BUSY_SNAPSHOT vid första schema-/migreringskörningen.
+  database.transaction(() => {
+    const currentVersion = (database.pragma("user_version", { simple: true }) as number) ?? 0;
+    if (currentVersion >= LATEST_VERSION) return;
+    database.exec(SCHEMA);
+    for (const m of MIGRATIONS) {
+      if (m.version > currentVersion) {
+        m.run(database);
+        database.pragma(`user_version = ${m.version}`);
+      }
+    }
+  }).immediate();
 }
 
 function open(): Database.Database {
   if (DB_PATH !== ":memory:") {
     fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   }
-  const database = new Database(DB_PATH);
+  const database = new Database(DB_PATH, { timeout: 10_000 });
   initDatabase(database);
   return database;
 }
