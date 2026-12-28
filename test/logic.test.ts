@@ -253,3 +253,44 @@ test("getAreaDetails URL-kodar nvrid i alla länkar (#56)", () => {
   const nvLink = det.links.find((l) => l.url.includes("skyddadnatur.naturvardsverket.se"));
   assert.ok(nvLink?.url.includes("nvrid=2000%26foo%3Dbar%23frag"), `link url var: ${nvLink?.url}`);
 });
+
+test("getAreaDetails returnerar titel, typsetikett, allvarlighetsgrad och badgeklass för varje nivå (#69)", () => {
+  const perm = getAreaDetails({
+    layer: "RWY5K",
+    layerLabel: "5 km-zon runt bana",
+    name: "ESSA Arlanda",
+    severity: "permission",
+    rule: "Tillstånd krävs",
+    props: {},
+  });
+  assert.equal(perm.title, "ESSA Arlanda");
+  assert.equal(perm.typeLabel, "5 km-zon runt bana");
+  assert.equal(perm.severityLabel, "Tillstånd krävs");
+  assert.equal(perm.badgeClass, "b-danger");
+
+  const caution = getAreaDetails({
+    layer: "CTR",
+    layerLabel: "",
+    name: "Bromma CTR",
+    severity: "caution",
+    rule: "Kontrollzon",
+    props: {},
+  });
+  assert.equal(caution.title, "Bromma CTR");
+  assert.equal(caution.typeLabel, "CTR");
+  assert.equal(caution.severityLabel, "Försiktighet");
+  assert.equal(caution.badgeClass, "b-warn");
+
+  const info = getAreaDetails({
+    layer: "N2000",
+    layerLabel: "Natura 2000",
+    name: "Skärgården",
+    severity: "info",
+    rule: "Natura 2000",
+    props: {},
+  });
+  assert.equal(info.title, "Skärgården");
+  assert.equal(info.typeLabel, "Natura 2000");
+  assert.equal(info.severityLabel, "Info");
+  assert.equal(info.badgeClass, "b-info");
+});
